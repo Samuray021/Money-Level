@@ -9,6 +9,36 @@ async function savePreferences(page: Page) {
   ).toBeVisible();
 }
 
+function persistedReaction(page: Page, eventType: string) {
+  return page.evaluate(async (type) => {
+    const get = <Value>(request: IDBRequest<Value>) =>
+      new Promise<Value>((resolve, reject) => {
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+    const database = await get(indexedDB.open('money-level'));
+    try {
+      const transaction = database.transaction([
+        'outbox',
+        'eventReceipts',
+        'memeShown',
+      ]);
+      const [events, receipts, shown] = await Promise.all([
+        get(transaction.objectStore('outbox').getAll()),
+        get(transaction.objectStore('eventReceipts').getAllKeys()),
+        get(transaction.objectStore('memeShown').getAllKeys()),
+      ]);
+      const event = events.find((row) => row.type === type);
+      return {
+        processed: !!event && receipts.includes('meme-engine:' + event.eventId),
+        shown: !!event && shown.includes(event.eventId),
+      };
+    } finally {
+      database.close();
+    }
+  }, eventType);
+}
+
 test('report titles and cards honor the saved humor and profanity choices after restart', async ({
   page,
 }) => {
@@ -102,6 +132,12 @@ test('quiet reactions stay silent and finance works with the companion and anima
   await expect(
     page.getByText('Есть пополнение. Запись на месте.'),
   ).toBeVisible();
+  await expect
+    .poll(() => persistedReaction(page, 'transaction.income.created'))
+    .toEqual({
+      processed: true,
+      shown: true,
+    });
   await expect(
     page.getByRole('complementary', { name: 'Реакция компаньона' }),
   ).toHaveCount(0);
@@ -125,4 +161,30 @@ test('quiet reactions stay silent and finance works with the companion and anima
     'data-audio-played',
     'true',
   );
+});
+
+test('a quiet edit away from the companion is processed without recording a show', async ({
+  page,
+}) => {
+  await setupJournal(page);
+  await record(page, 'Расход', '10', 'Еда');
+  await page.goto('/profile/humor');
+  await page.getByLabel('Режим юмора').selectOption('neutral');
+  await page.getByLabel('Частота реакций').selectOption('usual');
+  await page.getByLabel('Тихий режим без всплывающих реакций').check();
+  await savePreferences(page);
+
+  await page.getByRole('link', { name: 'История', exact: true }).click();
+  await page.getByRole('link', { name: /Еда/ }).click();
+  await page.getByRole('link', { name: 'Изменить' }).click();
+  await page.getByLabel('Сумма (RUB)').fill('11');
+  await page.getByRole('button', { name: 'Сохранить изменения' }).click();
+  await expect(page.getByText('−11,00 ₽')).toBeVisible();
+  await expect(page.locator('.companion, .meme-toast')).toHaveCount(0);
+  await expect
+    .poll(() => persistedReaction(page, 'transaction.updated'))
+    .toEqual({
+      processed: true,
+      shown: false,
+    });
 });

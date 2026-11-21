@@ -1,4 +1,9 @@
-import { domainEventTypeSchema, uuidSchema } from '@money-level/contracts';
+import {
+  budgetThresholdSchema,
+  domainEventTypeSchema,
+  goalProgressActionSchema,
+  uuidSchema,
+} from '@money-level/contracts';
 import { z } from 'zod';
 
 const slug = z
@@ -31,6 +36,8 @@ const ruleSchema = z.strictObject({
     .strictObject({
       categoryIds: z.array(uuidSchema).min(1).max(100).optional(),
       amountBand: z.enum(['small', 'medium', 'large']).optional(),
+      budgetThreshold: budgetThresholdSchema.optional(),
+      action: goalProgressActionSchema.optional(),
     })
     .optional(),
   text: z.strictObject({ 'ru-RU': message, 'en-US': message.optional() }),

@@ -99,7 +99,7 @@ export type { BackupMergePreview } from './backup-merge.js';
 
 export { consumeOutbox } from './outbox.js';
 
-export { runMemeReactions } from './meme-events.js';
+export { recordMemeReactionShown, runMemeReactions } from './meme-events.js';
 export type { DeliveredReaction } from './meme-events.js';
 
 export { resolveHumorPolicy, saveHumorSettings } from './humor-settings.js';

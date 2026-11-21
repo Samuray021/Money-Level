@@ -13,12 +13,15 @@ import {
   noteManualBackup,
   recordAnalyticsOpened,
   recordAppSession,
+  recordMemeReactionShown,
+  releaseFromGoal,
   replaceBackup,
   reserveToGoal,
   runAchievementRules,
   runMemeReactions,
   saveBudget,
   transfer,
+  updateTransaction,
 } from '@money-level/application';
 import { domainEventSchema } from '@money-level/contracts';
 import { expect, test } from 'vitest';
@@ -29,10 +32,11 @@ async function openJournal() {
   const { open } = journalFixture();
   const storage = open();
   let next = 100;
+  let now = Date.parse(instant);
   const context = {
     storage,
     baseCurrency: 'RUB',
-    clock: { now: () => new Date(instant) },
+    clock: { now: () => new Date(now) },
     createId: () => exampleId(next++),
   };
   const profile = await initializeProfile(context, {
@@ -49,8 +53,334 @@ async function openJournal() {
   const categories = await storage.read((journal) => journal.categories.list());
   const expense = categories.find((category) => category.type === 'expense')!;
   const income = categories.find((category) => category.type === 'income')!;
-  return { context, open, accountId: profile.firstAccountId, expense, income };
+  const advance = (ms: number) => {
+    now += ms;
+  };
+  return {
+    context,
+    open,
+    accountId: profile.firstAccountId,
+    expense,
+    income,
+    advance,
+  };
 }
+
+test('a budget claim that jumps three thresholds reacts only to the highest', async () => {
+  const { context, accountId, expense, advance } = await openJournal();
+  const { storage } = context;
+  const session = { id: exampleId(710), startedAt: Date.parse(instant) };
+  const random = { next: () => 0.5 };
+  try {
+    await saveBudget(context, { amount: '2', active: true });
+    const purchase = {
+      accountId,
+      categoryId: expense.id,
+      transactionDate: day,
+      amountMinor: '301',
+      idempotencyKey: 'thresholds',
+    };
+    await Promise.all([
+      addExpense(context, purchase),
+      addExpense(context, purchase),
+    ]);
+    expect(await runMemeReactions(context, session, random)).toHaveLength(1);
+    advance(2500);
+    await claimBudgetNotices(context);
+    const [reaction] = await runMemeReactions(context, session, random);
+    expect(reaction?.ruleId).toBe('budget-office');
+    const thresholds = await storage.read(async ({ outbox, eventReceipts }) => {
+      const events = (await outbox.list()).filter(
+        (event) => event.type === 'budget.threshold.reached',
+      );
+      const receipts = await eventReceipts.list();
+      return events.map(({ eventId, payload }) => ({
+        ...payload,
+        winner: reaction?.eventId === eventId,
+        processed: receipts.some(({ id }) => id === 'meme-engine:' + eventId),
+      }));
+    });
+    expect(thresholds).toMatchObject([
+      { budgetThreshold: '80', winner: false, processed: true },
+      { budgetThreshold: '100', winner: false, processed: true },
+      { budgetThreshold: 'over', winner: true, processed: true },
+    ]);
+    expect(await runMemeReactions(context, session, random)).toEqual([]);
+  } finally {
+    storage.close();
+  }
+});
+
+test('an independent budget remains eligible when another budget reaches a higher threshold', async () => {
+  const { context, accountId, expense } = await openJournal();
+  const { storage } = context;
+  try {
+    await saveBudget(context, { amount: '2', active: true });
+    const categoryBudget = await saveBudget(context, {
+      amount: '3,50',
+      categoryId: expense.id,
+      active: true,
+    });
+    await addExpense(context, {
+      accountId,
+      categoryId: expense.id,
+      transactionDate: day,
+      amountMinor: '301',
+      idempotencyKey: 'two-budgets',
+    });
+    await claimBudgetNotices(context);
+    const [warning] = await runMemeReactions(
+      context,
+      { id: exampleId(717), startedAt: Date.parse(instant) },
+      { next: () => 0.5 },
+      {
+        id: 'early-warnings',
+        version: '1.0.0',
+        locale: 'ru-RU',
+        rules: [
+          {
+            id: 'early-warning',
+            triggers: ['budget.threshold.reached'],
+            tags: ['budget'],
+            predicates: { budgetThreshold: '80' },
+            text: { 'ru-RU': 'Потрачено 80% лимита.' },
+            fallbackText: 'Бюджет достиг порога.',
+            modes: ['neutral', 'roast', 'chaos'],
+            profanity: false,
+            weight: 1,
+            rarity: 'normal',
+            emotion: 'idle',
+          },
+        ],
+      },
+    );
+    expect(warning?.ruleId).toBe('early-warning');
+    if (!warning) throw new Error('Expected the independent budget warning.');
+    expect(
+      await storage.read(({ outbox }) => outbox.get(warning.eventId)),
+    ).toMatchObject({
+      sourceEntityId: categoryBudget.id,
+      payload: { budgetThreshold: '80' },
+    });
+  } finally {
+    storage.close();
+  }
+});
+
+test('completion takes priority over reserve and a later completion can react again', async () => {
+  const { context, advance } = await openJournal();
+  const { storage } = context;
+  const session = { id: exampleId(711), startedAt: Date.parse(instant) };
+  const evaluate = () =>
+    runMemeReactions(context, session, { next: () => 0.5 });
+  const show = (
+    reaction: Awaited<ReturnType<typeof evaluate>>[number] | undefined,
+  ) => {
+    if (!reaction) throw new Error('Expected a selected reaction.');
+    return recordMemeReactionShown(context, session.id, reaction);
+  };
+  try {
+    const goal = await createGoal(context, { title: 'Цель', target: '7' });
+    await show((await evaluate())[0]);
+    advance(90_000);
+    await reserveToGoal(context, {
+      goalId: goal.id,
+      amountMinor: '300',
+      allocationId: exampleId(1),
+    });
+    const reserve = {
+      goalId: goal.id,
+      amountMinor: '400',
+      allocationId: exampleId(2),
+    };
+    const first = await Promise.all([
+      reserveToGoal(context, reserve),
+      reserveToGoal(context, reserve),
+    ]);
+    expect(first[0]).toEqual(first[1]);
+    const [completed] = await evaluate();
+    expect(completed?.ruleId).toBe('goal-finish');
+    expect(
+      await storage.read(({ eventReceipts }) =>
+        eventReceipts.get('meme-engine:' + reserve.allocationId),
+      ),
+    ).toBeDefined();
+    await show(completed);
+
+    advance(90_000);
+    await releaseFromGoal(context, {
+      goalId: goal.id,
+      amountMinor: '50',
+      allocationId: exampleId(3),
+    });
+    const [released] = await evaluate();
+    expect(released?.ruleId).toBe('goal-release');
+    await show(released);
+
+    advance(90_000);
+    await reserveToGoal(context, {
+      goalId: goal.id,
+      amountMinor: '50',
+      allocationId: exampleId(4),
+    });
+    const [completedAgain] = await evaluate();
+    expect(completedAgain?.ruleId).toBe('goal-finish');
+    expect(completedAgain?.eventId).not.toBe(completed?.eventId);
+  } finally {
+    storage.close();
+  }
+});
+
+test('real edits use cooldown and a failed outbox write cannot cause a reaction', async () => {
+  const { context, accountId, expense, advance } = await openJournal();
+  const { storage } = context;
+  const session = { id: exampleId(712), startedAt: Date.parse(instant) };
+  const evaluate = () =>
+    runMemeReactions(context, session, { next: () => 0.5 });
+  try {
+    const purchase = {
+      accountId,
+      categoryId: expense.id,
+      transactionDate: day,
+      amountMinor: '301',
+      idempotencyKey: 'original',
+    };
+    const operation = await addExpense(context, purchase);
+    const [created] = await evaluate();
+    if (!created) throw new Error('Expected the original expense event.');
+    const ids = [exampleId(713), created.eventId];
+    await expect(
+      addExpense(
+        { ...context, createId: () => ids.shift()! },
+        { ...purchase, idempotencyKey: 'rolled-back' },
+      ),
+    ).rejects.toThrow();
+    expect(
+      await storage.read(({ transactions }) =>
+        transactions.get(exampleId(713)),
+      ),
+    ).toBeUndefined();
+    expect(await evaluate()).toEqual([]);
+
+    advance(2500);
+    await updateTransaction(context, operation.id, { note: 'исправлено' });
+    const [edited] = await evaluate();
+    expect(edited?.ruleId).toBe('operation-updated');
+    if (!edited) throw new Error('Expected an edit reaction.');
+    await recordMemeReactionShown(context, session.id, edited);
+    await updateTransaction(context, operation.id, { note: 'уточнено' });
+    expect(await evaluate()).toEqual([]);
+  } finally {
+    storage.close();
+  }
+});
+
+test('two tabs reserve a single presentation across different pending events', async () => {
+  const { context, open, accountId, income, advance } = await openJournal();
+  const { storage } = context;
+  const secondTab = open();
+  const input = {
+    accountId,
+    categoryId: income.id,
+    transactionDate: day,
+    amountMinor: '301',
+  };
+  const session = { id: exampleId(715), startedAt: Date.parse(instant) };
+  const evaluate = (db = storage) =>
+    runMemeReactions({ ...context, storage: db }, session, { next: () => 0 });
+  try {
+    await addIncome(context, { ...input, idempotencyKey: 'first-pending' });
+    await addIncome(context, { ...input, idempotencyKey: 'second-pending' });
+    const choices = await Promise.all([evaluate(), evaluate(secondTab)]);
+    expect(choices.flat()).toHaveLength(1);
+    const [unshown] = choices.flat();
+    if (!unshown) throw new Error('Expected a reserved reaction.');
+    expect(await storage.read(({ memeShown }) => memeShown.list())).toEqual([]);
+    expect(await evaluate()).toEqual([]);
+
+    // An unshown selection expires without starting the 90-second show cooldown.
+    advance(2500);
+    await recordMemeReactionShown(context, session.id, unshown);
+    expect(await storage.read(({ memeShown }) => memeShown.list())).toEqual([]);
+    await addIncome(context, { ...input, idempotencyKey: 'after-expiry' });
+    expect(await evaluate(secondTab)).toHaveLength(1);
+  } finally {
+    secondTab.close();
+    storage.close();
+  }
+});
+
+test('imported old events without receipts do not replay in a newer session', async () => {
+  const { context, accountId, income } = await openJournal();
+  const { storage } = context;
+  const restored = journalFixture().open();
+  try {
+    await addIncome(context, {
+      accountId,
+      categoryId: income.id,
+      transactionDate: day,
+      amountMinor: '301',
+      idempotencyKey: 'old-income',
+    });
+    const backup = JSON.stringify(
+      await exportBackup(storage, sha256Checksum, context.clock),
+    );
+    const recovery = { ...context, storage: restored };
+    await replaceBackup(recovery, backup, sha256Checksum, true);
+    await mergeBackup(restored, backup, sha256Checksum);
+    expect(await restored.read(({ outbox }) => outbox.list())).toHaveLength(1);
+    expect(
+      await runMemeReactions(
+        recovery,
+        { id: exampleId(714), startedAt: Date.parse(instant) + 1 },
+        { next: () => 0.5 },
+      ),
+    ).toEqual([]);
+    expect(await restored.read(({ memeShown }) => memeShown.list())).toEqual(
+      [],
+    );
+  } finally {
+    storage.close();
+    restored.close();
+  }
+});
+
+test('restoring a snapshot made before presentation preserves the matching local meme receipt', async () => {
+  const { context, accountId, income, advance } = await openJournal();
+  const { storage } = context;
+  const session = { id: exampleId(716), startedAt: Date.parse(instant) };
+  const evaluate = () =>
+    runMemeReactions(context, session, { next: () => 0.5 });
+  try {
+    await addIncome(context, {
+      accountId,
+      categoryId: income.id,
+      transactionDate: day,
+      amountMinor: '301',
+      idempotencyKey: 'same-session-restore',
+    });
+    const beforePresentation = JSON.stringify(
+      await exportBackup(storage, sha256Checksum, context.clock),
+    );
+    const [shown] = await evaluate();
+    if (!shown) throw new Error('Expected an income reaction.');
+    await recordMemeReactionShown(context, session.id, shown);
+
+    advance(604_800_000);
+    await replaceBackup(context, beforePresentation, sha256Checksum, true);
+    expect(
+      await storage.read(({ eventReceipts }) =>
+        eventReceipts.get('meme-engine:' + shown.eventId),
+      ),
+    ).toBeDefined();
+    expect(
+      await storage.read(({ memeShown }) => memeShown.get(shown.eventId)),
+    ).toMatchObject({ ruleId: shown.ruleId });
+    expect(await evaluate()).toEqual([]);
+  } finally {
+    storage.close();
+  }
+});
 
 test('committed producers persist typed, private events and deduplicate on retry, restart and restoration', async () => {
   const { context, open, accountId, expense, income } = await openJournal();
@@ -238,11 +568,22 @@ test('a real eligible rare reaction records one easter egg, keeps its receipt an
     expect(picked.find((reaction) => reaction.ambient)).toMatchObject({
       ruleId: 'session-ready',
     });
-    expect(picked.find((reaction) => !reaction.ambient)).toMatchObject({
+    const rare = picked.find((reaction) => !reaction.ambient);
+    expect(rare).toMatchObject({
       rarity: 'rare',
     });
+    if (!rare) throw new Error('Expected a rare reaction.');
+    expect(
+      (await storage.read(({ outbox }) => outbox.list())).some(
+        ({ type }) => type === 'easter_egg.triggered',
+      ),
+    ).toBe(false);
 
     const replay = { ...context, storage: reopened };
+    await Promise.all([
+      recordMemeReactionShown(context, session.id, rare),
+      recordMemeReactionShown(replay, session.id, rare),
+    ]);
     expect(await runMemeReactions(replay, session, { next: () => 0 })).toEqual(
       [],
     );

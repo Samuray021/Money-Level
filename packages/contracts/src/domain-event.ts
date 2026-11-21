@@ -27,6 +27,7 @@ export const achievementKindSchema = z.enum([
   'first-backup',
 ]);
 export const budgetThresholdSchema = z.enum(['80', '100', 'over']);
+export const goalProgressActionSchema = z.enum(['reserve', 'release']);
 
 const envelope = {
   eventId: uuidSchema,
@@ -72,7 +73,7 @@ export const domainEventSchema = z.discriminatedUnion('type', [
   z.strictObject({
     ...envelope,
     type: z.literal('goal.progress.updated'),
-    payload: z.strictObject({ action: z.enum(['reserve', 'release']) }),
+    payload: z.strictObject({ action: goalProgressActionSchema }),
   }),
   z.strictObject({
     ...envelope,

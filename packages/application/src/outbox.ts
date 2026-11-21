@@ -2,38 +2,40 @@ import { eventReceiptSchema, systemClock } from '@money-level/contracts';
 import type { Clock, DomainEvent } from '@money-level/contracts';
 import type { JournalWriter, UnitOfWork } from './journal-repository.js';
 
-function chronological(left: DomainEvent, right: DomainEvent): number {
-  return (
-    Date.parse(left.occurredAt) - Date.parse(right.occurredAt) ||
-    left.eventId.localeCompare(right.eventId)
-  );
-}
-
 export async function consumeOutbox<Result>(
   storage: UnitOfWork,
   options: {
     consumer: string;
     clock?: Clock;
     filter?: (event: DomainEvent) => boolean;
+    priority?: (event: DomainEvent) => number;
     handle: (
       event: DomainEvent,
       journal: JournalWriter,
+      events: readonly DomainEvent[],
     ) => Promise<Result> | Result;
   },
 ): Promise<Result[]> {
-  const pending = await storage.read(async (journal) => {
+  const { events, pending } = await storage.read(async (journal) => {
     const receipts = await journal.eventReceipts.list();
     const seen = new Set(
       receipts
         .filter(({ consumer }) => consumer === options.consumer)
         .map(({ eventId }) => eventId),
     );
-    return (await journal.outbox.list())
+    const events = await journal.outbox.list();
+    const pending = events
       .filter(
         (event) =>
           !seen.has(event.eventId) && (options.filter?.(event) ?? true),
       )
-      .sort(chronological);
+      .sort(
+        (left, right) =>
+          Date.parse(left.occurredAt) - Date.parse(right.occurredAt) ||
+          (options.priority?.(right) ?? 0) - (options.priority?.(left) ?? 0) ||
+          left.eventId.localeCompare(right.eventId),
+      );
+    return { events, pending };
   });
 
   const results: Result[] = [];
@@ -49,7 +51,7 @@ export async function consumeOutbox<Result>(
         consumer: options.consumer,
         processedAt: (options.clock ?? systemClock).now().toISOString(),
       });
-      const result = await options.handle(current, journal);
+      const result = await options.handle(current, journal, events);
       await journal.eventReceipts.put(receipt);
       return { result };
     });

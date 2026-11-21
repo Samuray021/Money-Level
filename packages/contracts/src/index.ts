@@ -48,6 +48,7 @@ export { localTransactionDate } from './date.js';
 export {
   achievementKindSchema,
   budgetThresholdSchema,
+  goalProgressActionSchema,
   domainEventSchema,
   domainEventTypeSchema,
 } from './domain-event.js';

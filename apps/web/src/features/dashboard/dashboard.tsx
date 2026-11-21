@@ -1,4 +1,7 @@
-import { useReaction } from '../companion/reaction-context.js';
+import {
+  useReaction,
+  useRecordReactionShown,
+} from '../companion/reaction-context.js';
 import { Companion } from '../companion/companion.js';
 import { Link } from 'react-router-dom';
 import { getDashboardSummary } from '@money-level/application';
@@ -23,6 +26,11 @@ export function Dashboard() {
     [commands.storage],
   );
   const { state, retry } = useJournalQuery(read);
+  useRecordReactionShown(
+    state.status === 'ready' && profile?.companionEnabled && profile.quietMode
+      ? reaction
+      : undefined,
+  );
   if (state.status === 'loading') return <p role="status">Загружаем баланс…</p>;
   if (state.status === 'error') {
     return (

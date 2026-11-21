@@ -2,6 +2,7 @@ import {
   addExpense,
   finishOnboarding,
   initializeProfile,
+  recordMemeReactionShown,
   runMemeReactions,
 } from '@money-level/application';
 import { selectTotalBalance } from '@money-level/finance-core';
@@ -60,7 +61,7 @@ async function setup(frequency: 'off' | 'usual') {
         ),
       };
     });
-  return { storage, open, evaluate, finance };
+  return { storage, open, evaluate, finance, context, session };
 }
 
 test('TC-FIN-008: disabling humor leaves the saved financial entry and balance intact', async () => {
@@ -79,7 +80,8 @@ test('TC-FIN-008: disabling humor leaves the saved financial entry and balance i
 });
 
 test('a malformed pack is ignored, and concurrent replay shows at most one reaction', async () => {
-  const { storage, open, evaluate, finance } = await setup('usual');
+  const { storage, open, evaluate, finance, context, session } =
+    await setup('usual');
   const parallel = open();
   try {
     const before = await finance();
@@ -90,12 +92,28 @@ test('a malformed pack is ignored, and concurrent replay shows at most one react
       await storage.read((journal) => journal.eventReceipts.list()),
     ).toEqual([]);
     const reactions = await Promise.all([evaluate(), evaluate(parallel)]);
+    const [reaction] = reactions.flat();
     expect(reactions.flat()).toHaveLength(1);
+    if (!reaction) throw new Error('Expected a selected reaction.');
     expect(await evaluate()).toEqual([]);
     expect(await finance()).toEqual(before);
+    expect(await storage.read(({ memeShown }) => memeShown.list())).toEqual([]);
+    expect(
+      await storage.read(({ eventReceipts }) =>
+        eventReceipts.get('meme-engine:' + reaction.eventId),
+      ),
+    ).toBeDefined();
+    await Promise.all([
+      recordMemeReactionShown(context, session.id, reaction),
+      recordMemeReactionShown(
+        { ...context, storage: parallel },
+        session.id,
+        reaction,
+      ),
+    ]);
     expect(
       await storage.read((journal) => journal.memeShown.list()),
-    ).toHaveLength(1);
+    ).toMatchObject([{ id: reaction.eventId }]);
   } finally {
     parallel.close();
     storage.close();

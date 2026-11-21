@@ -4,6 +4,7 @@ import type { BackupChecksum, BackupData } from './backup-format.js';
 import { assertBackupRelations, validateBackupJson } from './backup-import.js';
 import type { JournalCommandContext } from './create-transaction.js';
 import type { JournalWriter, UnitOfWork } from './journal-repository.js';
+import { preserveMemeDeliveryOnRestore } from './meme-events.js';
 
 export async function clearBackupData(journal: JournalWriter): Promise<void> {
   await journal.settings.clear();
@@ -76,13 +77,17 @@ export async function replaceBackup(
     const snapshotId = uuidSchema.parse(context.createId());
     if (await journal.recoverySnapshots.get(snapshotId))
       throw new RangeError('Snapshot identifier is already in use.');
+    const current = await readBackupData(journal);
     await journal.recoverySnapshots.put({
       id: snapshotId,
       createdAt: (context.clock ?? systemClock).now().toISOString(),
-      data: await readBackupData(journal),
+      data: current,
     });
     await clearBackupData(journal);
-    await writeBackupData(journal, data);
+    await writeBackupData(
+      journal,
+      preserveMemeDeliveryOnRestore(data, current),
+    );
     return { snapshotId };
   });
 }

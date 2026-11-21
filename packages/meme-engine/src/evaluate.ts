@@ -50,7 +50,19 @@ function matches(rule: MemeRule, input: Evaluation): boolean {
   )
     return false;
   if (rule.profanity && !profanity) return false;
-  const { categoryIds, amountBand } = rule.predicates ?? {};
+  const { categoryIds, amountBand, budgetThreshold, action } =
+    rule.predicates ?? {};
+  if (
+    budgetThreshold !== undefined &&
+    (event.type !== 'budget.threshold.reached' ||
+      event.payload.budgetThreshold !== budgetThreshold)
+  )
+    return false;
+  if (
+    action !== undefined &&
+    (event.type !== 'goal.progress.updated' || event.payload.action !== action)
+  )
+    return false;
   const category =
     'categoryId' in event.payload ? event.payload.categoryId : undefined;
   const band =

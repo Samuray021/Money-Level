@@ -11,7 +11,7 @@ import type { ReactNode } from 'react';
 import { appSession } from '../../app/app-session.js';
 import { useJournal } from '../../app/journal-context.js';
 import { useJournalQuery } from '../../app/use-journal-query.js';
-import { ReactionContext } from './reaction-context.js';
+import { ReactionContext, useRecordReactionShown } from './reaction-context.js';
 import './companion.css';
 
 export function ReactionProvider({ children }: { children: ReactNode }) {
@@ -24,6 +24,13 @@ export function ReactionProvider({ children }: { children: ReactNode }) {
     reaction: DeliveredReaction;
     mode: ReturnType<typeof resolveHumorPolicy>['mode'];
   }>();
+  const [foreground, setForeground] = useState(() => !document.hidden);
+  useEffect(() => {
+    const onVisibilityChange = () => setForeground(!document.hidden);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () =>
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+  }, []);
   const {
     mode,
     profanity,
@@ -36,6 +43,8 @@ export function ReactionProvider({ children }: { children: ReactNode }) {
     enabled && shown?.mode === mode && (profanity || !shown.reaction.profanity)
       ? shown.reaction
       : undefined;
+  const popup = popups && !visible?.ambient ? visible : undefined;
+  useRecordReactionShown(popup);
   const lastAudibleCandidate = useRef<DeliveredReaction | undefined>(undefined);
 
   const available = profile?.onboardingCompleted === true;
@@ -80,16 +89,19 @@ export function ReactionProvider({ children }: { children: ReactNode }) {
   }, [policyKey]);
 
   useEffect(() => {
-    if (!policyKey || !trigger) return;
+    if (!foreground || !policyKey || !trigger) return;
     void runMemeReactions(
       commands,
       { ...session, startedAt: since.current },
       random,
     ).then(
       (queued) => {
-        if (activePolicy.current !== policyKey) return;
+        if (document.hidden || activePolicy.current !== policyKey) return;
         const reaction =
-          queued.find((candidate) => !candidate.ambient) ?? queued[0];
+          queued.find(
+            (candidate) =>
+              !candidate.ambient && Date.now() < candidate.presentBy,
+          ) ?? queued.find((candidate) => candidate.ambient);
         if (!reaction) return;
         setShown((previous) =>
           reaction.ambient && previous && !previous.reaction.ambient
@@ -99,7 +111,7 @@ export function ReactionProvider({ children }: { children: ReactNode }) {
       },
       () => undefined,
     );
-  }, [commands, mode, policyKey, random, session, trigger]);
+  }, [commands, foreground, mode, policyKey, random, session, trigger]);
 
   useEffect(() => {
     if (!shown) return;
@@ -129,12 +141,12 @@ export function ReactionProvider({ children }: { children: ReactNode }) {
   return (
     <ReactionContext.Provider value={visible}>
       {children}
-      {visible && !visible.ambient && popups && (
+      {popup && (
         <aside
-          className={'meme-toast meme-toast--' + visible.rarity}
+          className={'meme-toast meme-toast--' + popup.rarity}
           aria-label="Реакция компаньона"
         >
-          <p role="status">{visible.text}</p>
+          <p role="status">{popup.text}</p>
           <Button
             variant="secondary"
             aria-label="Закрыть реакцию"

@@ -2,7 +2,7 @@ import { createSeededRandom } from '@money-level/contracts';
 import type { DomainEvent } from '@money-level/contracts';
 import { expect, test } from 'vitest';
 import { samplePack, sampleRule } from './fixtures.js';
-import { evaluateMeme, memePackSchema } from './index.js';
+import { defaultMemePack, evaluateMeme, memePackSchema } from './index.js';
 
 const categoryId = 'd0000000-0000-4000-8000-000000000001';
 const event: DomainEvent = {
@@ -31,6 +31,67 @@ const pack = memePackSchema.parse({
     },
     { ...sampleRule, id: 'restricted', weight: 1000, profanity: true },
   ],
+});
+
+test.each(['80', '100', 'over'] as const)(
+  'selects the exact budget threshold %s',
+  (budgetThreshold) => {
+    const expected = {
+      '80': 'budget-notice',
+      '100': 'budget-tap',
+      over: 'budget-office',
+    };
+    expect(
+      evaluateMeme(defaultMemePack, {
+        ...base,
+        event: {
+          ...event,
+          type: 'budget.threshold.reached',
+          payload: { budgetThreshold, monthStart: '2026-11-01' },
+        },
+        random: { next: () => 0.5 },
+      })?.ruleId,
+    ).toBe(expected[budgetThreshold]);
+  },
+);
+
+test.each([
+  ['reserve', 'goal-step'],
+  ['release', 'goal-release'],
+] as const)('distinguishes the goal action %s', (action, ruleId) => {
+  expect(
+    evaluateMeme(defaultMemePack, {
+      ...base,
+      event: { ...event, type: 'goal.progress.updated', payload: { action } },
+      random: { next: () => 0.5 },
+    })?.ruleId,
+  ).toBe(ruleId);
+});
+
+test('the operation edit rule needs no change details and uses the existing cooldown', () => {
+  const updated = {
+    ...event,
+    type: 'transaction.updated',
+    payload: {},
+  } as const;
+  const clock = { now: () => new Date(updated.occurredAt) };
+  const input = { ...base, event: updated, clock, random: { next: () => 0.5 } };
+  const picked = evaluateMeme(defaultMemePack, input);
+  expect(picked?.ruleId).toBe('operation-updated');
+  expect(
+    evaluateMeme(defaultMemePack, {
+      ...input,
+      history: [
+        {
+          packId: defaultMemePack.id,
+          ruleId: 'operation-updated',
+          shownAt: updated.occurredAt,
+          sessionId: 'test-session',
+          rarity: 'normal',
+        },
+      ],
+    }),
+  ).toBeUndefined();
 });
 
 test('selection is reproducible and respects weights, triggers and predicates', () => {

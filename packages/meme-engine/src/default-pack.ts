@@ -1,6 +1,6 @@
 import type { DomainEventType } from '@money-level/contracts';
 import { memePackSchema } from './pack.js';
-import type { MemeEmotion } from './pack.js';
+import type { MemeEmotion, MemeRule } from './pack.js';
 
 type Tone = 'neutral' | 'roast' | 'chaos';
 type Line = readonly [
@@ -41,23 +41,10 @@ const lines: readonly Line[] = [
     'roast',
   ],
   [
-    'income-shiny',
-    'transaction.income.created',
-    'celebrating',
-    'Даже копейки сегодня выглядят нарядно.',
-    'roast',
-  ],
-  [
     'expense-stamp',
     'transaction.expense.created',
     'idle',
     'Расход записан в журнал.',
-  ],
-  [
-    'expense-receipt',
-    'transaction.expense.created',
-    'happy',
-    'Чек отметился и ушёл отдыхать.',
   ],
   [
     'expense-accounting',
@@ -117,24 +104,28 @@ const lines: readonly Line[] = [
     'chaos',
   ],
   [
+    'operation-updated',
+    'transaction.updated',
+    'idle',
+    'Операция обновлена. Журнал в курсе.',
+  ],
+  [
     'budget-notice',
     'budget.threshold.reached',
     'surprised',
-    'Бюджет достиг порога. Можно сверить расходы.',
+    'Потрачено 80% лимита. Бюджет подаёт сигнал.',
   ],
   [
     'budget-tap',
     'budget.threshold.reached',
     'sarcastic',
-    'Бюджет слегка постучал по микрофону.',
-    'roast',
+    'Лимит достигнут. Бюджет постучал по микрофону.',
   ],
   [
     'budget-office',
     'budget.threshold.reached',
     'surprised',
-    'Лимит вышел из кабинета и попросил слово.',
-    'chaos',
+    'Лимит превышен. Самое время сверить расходы.',
   ],
   ['goal-map', 'goal.created', 'happy', 'Новая цель записана.'],
   [
@@ -144,7 +135,8 @@ const lines: readonly Line[] = [
     'У накоплений появилась точка на карте.',
     'roast',
   ],
-  ['goal-step', 'goal.progress.updated', 'happy', 'Прогресс цели обновился.'],
+  ['goal-step', 'goal.progress.updated', 'happy', 'Резерв на цель пополнен.'],
+  ['goal-release', 'goal.progress.updated', 'idle', 'Часть резерва снята.'],
   [
     'goal-finish',
     'goal.completed',
@@ -204,6 +196,14 @@ const lines: readonly Line[] = [
   ],
 ];
 
+const predicatesByRule: Partial<Record<string, MemeRule['predicates']>> = {
+  'budget-notice': { budgetThreshold: '80' },
+  'budget-tap': { budgetThreshold: '100' },
+  'budget-office': { budgetThreshold: 'over' },
+  'goal-step': { action: 'reserve' },
+  'goal-release': { action: 'release' },
+};
+
 function fallback(event: DomainEventType): string {
   if (event.startsWith('transaction.')) return 'Операция сохранена.';
   if (event.startsWith('goal.')) return 'Цель обновлена.';
@@ -214,7 +214,7 @@ function fallback(event: DomainEventType): string {
 
 export const defaultMemePack = memePackSchema.parse({
   id: 'default',
-  version: '1.0.0',
+  version: '1.1.0',
   locale: 'ru-RU',
   disabledRuleIds: [],
   rules: lines.map(([id, event, emotion, text, tone, flag]) => {
@@ -222,6 +222,7 @@ export const defaultMemePack = memePackSchema.parse({
     return {
       id,
       triggers,
+      ...(predicatesByRule[id] ? { predicates: predicatesByRule[id] } : {}),
       tags: [
         triggers[0]?.split('.')[0] ?? 'journal',
         ...(flag === 'rare' ? ['rare'] : []),
@@ -233,6 +234,11 @@ export const defaultMemePack = memePackSchema.parse({
       rarity: flag === 'rare' ? 'rare' : 'normal',
       weight: tone ? 2 : 3,
       emotion,
+      // Distinct budget notices and newly completed goals use the global
+      // cooldown without a week-long block shared across their entities.
+      ...(event === 'budget.threshold.reached' || event === 'goal.completed'
+        ? { cooldownMs: 0 }
+        : {}),
     };
   }),
 });
